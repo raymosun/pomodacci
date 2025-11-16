@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import "./App.css";
+import AnimatedSwap from "./components/AnimatedSwap";
+import FlipSign from "./components/FlipSign";
 
 type SessionType = "work" | "break";
 
@@ -11,13 +13,27 @@ function App() {
 
   // Timer state
   const [sessionType, setSessionType] = useState<SessionType>("work");
+  // Visual session type for the progress bar color; may lag logical session during fades
+  const [barSessionType, setBarSessionType] = useState<SessionType>("work");
   const [timeLeft, setTimeLeft] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [fibIndex, setFibIndex] = useState(0);
   const [initialFibIndex, setInitialFibIndex] = useState(0);
   const [startIndex, setStartIndex] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  // Signal to FlipSign to perform a one-time reverse-direction flip
+  const [reverseNonce, setReverseNonce] = useState(0);
   const sliderTrackRef = useRef<HTMLDivElement | null>(null);
+  const progressRef = useRef<HTMLDivElement | null>(null);
+  // Minimal timing state to center a short motion window around each second tick
+  const lastTickAtRef = useRef<number | null>(null);
+  const animTimerRef = useRef<number | null>(null);
+  const prevTimeLeftRef = useRef<number | null>(null);
+  const fadeTimerRef = useRef<number | null>(null);
+  const fadingRef = useRef<boolean>(false);
+  // Track if the progress bar has ever been shown this run (for initial fade-in)
+  // When switching sessions, keep the bar hidden until the first tick reveal
+  const holdRevealRef = useRef<boolean>(false);
 
   // Fibonacci sequence
   const [fibSequence, setFibSequence] = useState<number[]>([1, 1]);
@@ -152,7 +168,6 @@ function App() {
     const sequence = fibSequence;
     const index = Math.min(fibIndex, sequence.length - 1);
     const fibValue = sequence[index];
-
     if (sessionType === "work") {
       return Math.min(fibValue, maxWorkMinutes);
     } else {
@@ -160,13 +175,178 @@ function App() {
     }
   };
 
-  // Calculate progress percentage
-  const getProgress = () => {
-    if (!isConfigured) return 0;
-    const totalSeconds = getCurrentDuration() * 60;
-    const elapsed = totalSeconds - timeLeft;
-    return (elapsed / totalSeconds) * 100;
-  };
+  // Drive progress bar with a simple per-second animation:
+  // - On each tick, schedule a short motion window (e.g., 400ms) centered on the tick.
+  // - On first reveal (after Start or Switch), fade opacity in on the first tick.
+  useEffect(() => {
+    const bar = progressRef.current;
+    if (!bar) return;
+
+    // Clear any pending per-tick animation timer on re-run
+    if (animTimerRef.current !== null) {
+      clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
+    }
+
+    // No separate cap; width represents true progress
+
+    // Helper to compute total seconds for current session
+    const sequence = fibSequence;
+    const index = Math.min(fibIndex, sequence.length - 1);
+    const fibValue = sequence[index];
+    const minutes =
+      sessionType === "work"
+        ? Math.min(fibValue, maxWorkMinutes)
+        : Math.min(fibValue, maxBreakMinutes);
+    const totalSeconds = minutes * 60;
+
+    // Not configured: reset and bail
+    if (!isConfigured || totalSeconds <= 0) {
+      bar.style.transition = "none";
+      bar.style.width = "0%";
+      bar.style.opacity = "0";
+      // Ensure any min-cap visual is removed
+      bar.classList.remove("min-cap");
+      prevTimeLeftRef.current = timeLeft;
+      fadingRef.current = false;
+      lastTickAtRef.current = null;
+      return;
+    }
+
+    const elapsed = Math.max(
+      0,
+      Math.min(totalSeconds, totalSeconds - timeLeft)
+    );
+    const pctNow = (elapsed / totalSeconds) * 100;
+    const pctNext = (Math.min(elapsed + 1, totalSeconds) / totalSeconds) * 100;
+
+    // Motion timing constants (used both for scheduling and to detect trailing windows)
+    const prefersReduced =
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motionMs = prefersReduced ? 0 : 400;
+    const tickMs = 1000;
+    const peakFrac = 0.5; // symmetric ease, peak velocity at tick
+    const easing = prefersReduced ? "linear" : "cubic-bezier(0.42, 0, 0.58, 1)";
+
+    // If the previous tick's window is still running, don't snap and cut it off
+    const prevTickAt = lastTickAtRef.current;
+    const nowTs = performance.now();
+    const prevWindowEnd =
+      prevTickAt === null
+        ? -Infinity
+        : prevTickAt + (tickMs + motionMs * (1 - peakFrac));
+    const inPrevWindow = nowTs < prevWindowEnd;
+
+    // Snap width to current progress when not fading and not mid-window (no transition)
+    // But while preparing the first reveal (opacity 0 / holdReveal), preserve the preset first-tick width
+    const suppressSnap = bar.style.opacity === "0" || holdRevealRef.current;
+    if (!fadingRef.current && !inPrevWindow && !suppressSnap) {
+      bar.style.transition = "opacity 0ms, width 0ms";
+      bar.style.width = `${pctNow}%`;
+    }
+
+    // If not running or at 0s left, no animation
+    if (!isRunning || timeLeft <= 0) {
+      prevTimeLeftRef.current = timeLeft;
+      // Keep fading state unchanged here (it may be mid-fade on switch)
+      return;
+    }
+
+    // Determine if this effect run corresponds to a tick (timeLeft changed)
+    const prevTL = prevTimeLeftRef.current;
+    const isTick = prevTL !== null && prevTL !== timeLeft;
+    prevTimeLeftRef.current = timeLeft;
+    // Centered motion window scheduling
+    // (timing constants defined above)
+
+    if (isTick || lastTickAtRef.current === null) {
+      lastTickAtRef.current = performance.now();
+    }
+
+    // No special-case: first reveal will be centered with the same motion window as width
+
+    const lastTickAt = lastTickAtRef.current ?? performance.now();
+    const startAt = lastTickAt + (tickMs - motionMs * peakFrac); // begins before next tick
+    const endAt = startAt + motionMs;
+    const now = performance.now();
+    const delay = Math.max(0, Math.round(startAt - now));
+    const duration = Math.max(0, Math.round(endAt - Math.max(now, startAt)));
+
+    const startAnimation = () => {
+      // If duration elapsed, just ensure next state and reveal if needed
+      const now2 = performance.now();
+      const remaining = Math.max(
+        0,
+        Math.round(endAt - Math.max(now2, startAt))
+      );
+      const dur = remaining; // may be 0 if late
+
+      const needsReveal = bar.style.opacity !== "1";
+      const isFirstRevealWindow = needsReveal && holdRevealRef.current;
+
+      if (isFirstRevealWindow) {
+        // Fade in centered with the window and animate width on the first tick as well
+        const trans = prefersReduced
+          ? "opacity 0ms, width 0ms"
+          : `opacity ${dur}ms ${easing}, width ${dur}ms ${easing}`;
+        bar.style.transition = trans;
+        // Ensure transitions take effect
+        void bar.getBoundingClientRect();
+        bar.style.opacity = "1";
+        bar.style.width = `${pctNext}%`;
+        holdRevealRef.current = false;
+        fadingRef.current = false;
+        return;
+      }
+
+      // Normal tick: animate width; include opacity only if hidden for safety
+      let trans = `width ${dur}ms ${easing}`;
+      if (needsReveal && !prefersReduced) {
+        trans = `opacity ${dur}ms ${easing}, ` + trans;
+      }
+      bar.style.transition = trans;
+      if (needsReveal) {
+        void bar.getBoundingClientRect();
+        bar.style.opacity = "1";
+      }
+      bar.style.width = `${pctNext}%`;
+      fadingRef.current = false;
+    };
+
+    if (duration === 0) {
+      // Past the window: perform immediate set; if hidden, animate both fade and width together
+      if (bar.style.opacity === "0") {
+        const fadeMs = prefersReduced ? 0 : 220;
+        bar.style.transition = `opacity ${fadeMs}ms ease, width ${fadeMs}ms ease`;
+        void bar.getBoundingClientRect();
+        bar.style.opacity = "1";
+        holdRevealRef.current = false;
+      } else {
+        bar.style.transition = "opacity 0ms, width 0ms";
+      }
+      bar.style.width = `${pctNext}%`;
+    } else {
+      const adjustedDelay = fadingRef.current ? Math.max(delay, 60) : delay;
+      if (adjustedDelay === 0) {
+        startAnimation();
+      } else {
+        const id = window.setTimeout(startAnimation, adjustedDelay);
+        animTimerRef.current = id as unknown as number;
+      }
+    }
+
+    // Cleanup on unmount/re-run handled at top by clearing timeout
+  }, [
+    isConfigured,
+    isRunning,
+    timeLeft,
+    sessionType,
+    maxWorkMinutes,
+    maxBreakMinutes,
+    fibIndex,
+    fibSequence,
+  ]);
 
   // Play notification sound
   const playSound = useCallback(() => {
@@ -200,6 +380,40 @@ function App() {
     const newSessionType: SessionType =
       sessionType === "work" ? "break" : "work";
     const newFibIndex = sessionType === "work" ? fibIndex : fibIndex + 1;
+    // Fade out and reset the progress bar to avoid lingering full bar with new color
+    const bar = progressRef.current;
+    if (bar) {
+      // Stop any running animation and fade out
+      bar.style.transition = "opacity 220ms ease";
+      bar.style.opacity = "0";
+      fadingRef.current = true;
+      if (fadeTimerRef.current !== null) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+      const resetAfterFade = window.setTimeout(() => {
+        // Fully hidden now: reset width and swap color while invisible
+        bar.style.transition = "none";
+        // Start from 0% and animate in on the first tick
+        bar.style.width = `0%`;
+        // Remove min-cap until the next session's first tick
+        bar.classList.remove("min-cap");
+        setBarSessionType(newSessionType);
+        // Keep opacity at 0; we'll fade in together with the first width animation
+        bar.style.opacity = "0";
+        // Hold reveal so snap logic doesn't show it prematurely
+        holdRevealRef.current = true;
+        // Allow width animations to schedule; the effect will avoid snapping opacity to 1 at 0%
+        fadingRef.current = false;
+        fadeTimerRef.current = null;
+      }, 230);
+      fadeTimerRef.current = resetAfterFade as unknown as number;
+    }
+    // Clear any scheduled per-tick animation timer
+    if (animTimerRef.current !== null) {
+      clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
+    }
 
     setSessionType(newSessionType);
     setFibIndex(newFibIndex);
@@ -244,8 +458,21 @@ function App() {
     setFibIndex(clampedStart);
     setInitialFibIndex(clampedStart);
     setSessionType("work");
+    setBarSessionType("work");
     setTimeLeft(Math.min(fib[clampedStart], maxWorkMinutes) * 60);
     setIsRunning(true);
+
+    // Prepare the progress bar to reveal on the first tick (stay hidden until then)
+    const bar = progressRef.current;
+    if (bar) {
+      bar.style.transition = "none";
+      // Start from 0% and animate in on the first tick
+      bar.style.width = `0%`;
+      bar.style.opacity = "0";
+      // Hold reveal to avoid initial immediate fade; animation effect will release it
+      holdRevealRef.current = true;
+      fadingRef.current = false;
+    }
   };
 
   // Pause/Resume
@@ -267,7 +494,10 @@ function App() {
     setFibIndex(0);
     setInitialFibIndex(0);
     setSessionType("work");
+    setBarSessionType("work");
     setTimeLeft(0);
+    // Force a reverse spin on the sign even if label doesn't change
+    setReverseNonce((n) => n + 1);
   };
 
   // Format time as MM:SS
@@ -290,25 +520,40 @@ function App() {
             <div className="timer-header">
               <div className="header-left">
                 <span className="session-number">
-                  {isConfigured
-                    ? `Session ${Math.max(1, fibIndex - initialFibIndex + 1)}`
-                    : "Session --"}
+                  <AnimatedSwap
+                    value={
+                      isConfigured
+                        ? `Session ${Math.max(
+                            1,
+                            fibIndex - initialFibIndex + 1
+                          )}`
+                        : "Session --"
+                    }
+                  />
                 </span>
               </div>
               <div className="header-center">
-                <div
-                  className={`session-type ${
-                    isConfigured ? sessionType : "ready"
-                  }`}
-                >
-                  {!isConfigured && "Ready to Focus"}
-                  {isConfigured && sessionType === "work" && "💼 Work"}
-                  {isConfigured && sessionType === "break" && "☕ Break"}
+                <div className="session-type">
+                  <FlipSign
+                    label={
+                      !isConfigured
+                        ? "Ready to Focus"
+                        : sessionType === "work"
+                        ? "💼 Work"
+                        : "☕ Break"
+                    }
+                    reverseNonce={reverseNonce}
+                  />
                 </div>
               </div>
               <div className="header-right">
                 <span className="session-length">
-                  {isConfigured ? `${getCurrentDuration()} min` : "-- min"}
+                  <AnimatedSwap
+                    value={
+                      isConfigured ? `${getCurrentDuration()} min` : "-- min"
+                    }
+                    className="swap-right"
+                  />
                 </span>
               </div>
             </div>
@@ -322,9 +567,10 @@ function App() {
             {/* Progress Bar */}
             <div className="progress-container">
               <div
-                className={`progress-bar ${isConfigured ? sessionType : ""}`}
-                style={{ width: `${getProgress()}%` }}
+                className={`progress-bar ${isConfigured ? barSessionType : ""}`}
+                ref={progressRef}
               />
+              {/* cap removed */}
             </div>
           </div>
 
@@ -457,3 +703,4 @@ function App() {
 }
 
 export default App;
+// Inline AnimatedSwap & FlipSign removed; now imported modular components.
