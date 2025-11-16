@@ -11,6 +11,7 @@ A unique twist on the classic Pomodoro technique! Pomodacci uses the Fibonacci s
 - **Pause/Resume**: Take control when you need to
 - **Reset Anytime**: Start fresh whenever you want
 - **Dark Theme**: Easy on the eyes for long work sessions
+- **Start-at Slider**: Jump straight to any reachable Fibonacci session length (non-linear ticks)
 
 ## 🚀 Getting Started
 
