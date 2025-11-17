@@ -2,6 +2,13 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import "./App.css";
 import AnimatedSwap from "./components/AnimatedSwap";
 import FlipSign from "./components/FlipSign";
+import {
+  playFinishSound,
+  playStartChime,
+  playPauseChime,
+  playResetChime,
+  setMasterVolume,
+} from "./sound";
 
 type SessionType = "work" | "break";
 
@@ -34,6 +41,45 @@ function App() {
   // Track if the progress bar has ever been shown this run (for initial fade-in)
   // When switching sessions, keep the bar hidden until the first tick reveal
   const holdRevealRef = useRef<boolean>(false);
+  const [volume, setVolume] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem("pomodacci_volume");
+      if (saved !== null) {
+        const v = Math.max(0, Math.min(100, Number(saved)));
+        // initialize master volume immediately
+        setMasterVolume(v / 100);
+        return v;
+      }
+    } catch {
+      // localStorage unavailable (e.g., privacy mode)
+    }
+    return 50;
+  });
+  const [isMuted, setIsMuted] = useState(false);
+  const volumeBeforeMuteRef = useRef<number>(50);
+
+  const toggleMute = useCallback(() => {
+    if (isMuted) {
+      // Unmute: restore previous volume
+      setVolume(volumeBeforeMuteRef.current);
+      setIsMuted(false);
+    } else {
+      // Mute: save current volume and set to 0
+      volumeBeforeMuteRef.current = volume;
+      setVolume(0);
+      setIsMuted(true);
+    }
+  }, [isMuted, volume]);
+
+  useEffect(() => {
+    // Map slider so 50% corresponds to the old 100% baseline
+    setMasterVolume(volume / 50);
+    try {
+      localStorage.setItem("pomodacci_volume", String(volume));
+    } catch {
+      // ignore persistence errors
+    }
+  }, [volume]);
 
   // Fibonacci sequence
   const [fibSequence, setFibSequence] = useState<number[]>([1, 1]);
@@ -348,32 +394,7 @@ function App() {
     fibSequence,
   ]);
 
-  // Play notification sound
-  const playSound = useCallback(() => {
-    // Create a simple beep using Web Audio API
-    const AudioContextClass =
-      window.AudioContext ||
-      (window as typeof window & { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    const audioContext = new AudioContextClass();
-    const oscillator = audioContext.createOscillator();
-    const gainNode = audioContext.createGain();
-
-    oscillator.connect(gainNode);
-    gainNode.connect(audioContext.destination);
-
-    oscillator.frequency.value = 800;
-    oscillator.type = "sine";
-
-    gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(
-      0.01,
-      audioContext.currentTime + 0.5
-    );
-
-    oscillator.start(audioContext.currentTime);
-    oscillator.stop(audioContext.currentTime + 0.5);
-  }, []);
+  // Sound logic moved to src/sound.ts
 
   // Switch between work and break
   const switchSession = useCallback(() => {
@@ -438,7 +459,8 @@ function App() {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           // Session ended
-          playSound();
+          // Play arpeggio based on which session just finished
+          playFinishSound(sessionType);
           switchSession();
           return 0;
         }
@@ -447,7 +469,7 @@ function App() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isRunning, timeLeft, playSound, switchSession]);
+  }, [isRunning, timeLeft, sessionType, switchSession]);
 
   // Start configuration
   const handleStart = () => {
@@ -461,6 +483,9 @@ function App() {
     setBarSessionType("work");
     setTimeLeft(Math.min(fib[clampedStart], maxWorkMinutes) * 60);
     setIsRunning(true);
+
+    // Subtle start chime
+    playStartChime();
 
     // Prepare the progress bar to reveal on the first tick (stay hidden until then)
     const bar = progressRef.current;
@@ -477,18 +502,28 @@ function App() {
 
   // Pause/Resume
   const togglePause = () => {
-    setIsRunning(!isRunning);
+    if (isRunning) {
+      // Going to pause
+      playPauseChime();
+      setIsRunning(false);
+    } else {
+      // Resuming
+      playStartChime();
+      setIsRunning(true);
+    }
   };
 
   // Skip to next session
   const handleSkip = () => {
     if (!isConfigured) return;
-    playSound();
+    // Play the same arpeggio as if this session just finished
+    playFinishSound(sessionType);
     switchSession();
   };
 
   // Reset
   const handleReset = () => {
+    playResetChime();
     setIsRunning(false);
     setIsConfigured(false);
     setFibIndex(0);
@@ -681,6 +716,44 @@ function App() {
                   onChange={(e) => setMaxBreakMinutes(Number(e.target.value))}
                   disabled={isConfigured}
                 />
+              </div>
+
+              {/* Volume: hover-to-expand pill */}
+              <div className="volume-ui">
+                <div className="volume-fab" role="group" aria-label="Volume">
+                  <div className="volume-value">{Math.round(volume)}</div>
+                  <div className="volume-slider-wrap">
+                    <div className="volume-slider-frame">
+                      <input
+                        className="volume-slider"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={volume}
+                        aria-label="Master volume"
+                        onChange={(e) => setVolume(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                  <div
+                    className="volume-icon-box"
+                    onClick={toggleMute}
+                    role="button"
+                    aria-label={isMuted ? "Unmute" : "Mute"}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleMute();
+                      }
+                    }}
+                  >
+                    <div className="volume-icon">
+                      {volume === 0 ? "🔇" : volume < 50 ? "🔉" : "🔊"}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
