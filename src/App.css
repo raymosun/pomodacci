@@ -29,6 +29,8 @@ h1 {
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
   text-align: center;
   border: 2px solid #3a3a3a;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Timer box - contained area */
@@ -149,6 +151,7 @@ h1 {
   border-radius: 10px;
   color: #fff;
   backface-visibility: hidden;
+  text-shadow: 1px 2px 4px rgba(0, 0, 0, 0.4);
 }
 
 .session-type .flip-back { transform: rotateX(180deg); }
@@ -166,6 +169,11 @@ h1 {
 .start-slider {
   margin-bottom: 1.25rem;
   text-align: left;
+  /* slider tuning variables */
+  --slider-thumb-radius: 11px; /* half of .slider-thumb width (22px) */
+  --slider-label-top: -30px;
+  --slider-label-height: 0.7rem;
+  --slider-label-gap: 6px; /* small gap so ticks don't touch labels */
 }
 
 .slider-header {
@@ -188,15 +196,30 @@ h1 {
 
 .slider-track {
   position: relative;
-  height: 12px;
+  height: 16px;
   border-radius: 999px;
   margin-top: 0; /* labels render above; header gives space */
-  background: linear-gradient(90deg, rgba(255,107,107,0.2), rgba(78,205,196,0.2));
-  border: 1px solid #3a3a3a;
+  /* visual bar is rendered by ::before so we can extend it beyond the container
+     which keeps tick positions and JS logic unchanged while centering end-caps */
+  background: transparent;
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
+  overflow: visible; /* allow the pseudo-element to extend past the element bounds */
+}
+
+.slider-track::before {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--slider-thumb-radius)); /* extend by half the thumb width so semicircles center on edges */
+  right: calc(-1 * var(--slider-thumb-radius));
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(78,205,196,0.2), rgba(255,107,107,0.2));
+  border: 1px solid #3a3a3a; /* keep original track border color */
+  z-index: 0;
 }
 
 .slider-track.disabled {
@@ -209,41 +232,46 @@ h1 {
   top: 0;
   height: 100%;
   width: 0;
+  z-index: 2;
 }
 
 .slider-tick::after {
   content: '';
   position: absolute;
-  top: -10px;
+  /* compute tick top so it ends just below the numeric label */
+  top: calc(var(--slider-label-top) + var(--slider-label-height) + var(--slider-label-gap));
   left: 0;
   transform: translateX(-50%);
   width: 2px;
-  height: 20px;
+  /* height from the computed top down to the bottom of the track */
+  height: calc(100% - (var(--slider-label-top) + var(--slider-label-height) + var(--slider-label-gap)));
   background: #888;
   border-radius: 1px;
 }
 
 .slider-tick-label {
   position: absolute;
-  top: -30px; /* nudge labels further from tick marks */
+  top: var(--slider-label-top); /* nudge labels further from tick marks */
   left: 0;
   transform: translateX(-50%);
   font-size: 0.7rem;
   color: #bbb;
   white-space: nowrap;
   pointer-events: none;
+  z-index: 4; /* ensure labels render above tick lines */
 }
 
 .slider-thumb {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: linear-gradient(135deg, #ff6b6b, #ee5a6f);
   box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.25);
-  border: 2px solid #1a1a1a;
+  border: 2px solid rgba(255, 107, 107, 0.3);
+  z-index: 3;
   cursor: grab;
   transition: transform 120ms ease, box-shadow 200ms ease;
 }
@@ -349,10 +377,25 @@ h1 {
   color: #fff;
   text-shadow: 0 0 20px rgba(255, 107, 107, 0.3);
   text-align: center;
+  margin: 2rem 0;
+  transition: transform 0.3s ease, text-shadow 0.3s ease;
+}
+
+.time-display.work {
+  text-shadow: 0 0 20px rgba(255, 107, 107, 0.3);
+}
+
+.time-display.break {
+  text-shadow: 0 0 20px rgba(78, 205, 196, 0.3);
 }
 
 .time-display.placeholder {
   opacity: 0.3;
+}
+
+.time-display.paused {
+  transform: scale(1.05) rotate(5deg);
+  transition: transform 0.3s ease;
 }
 
 /* Progress Bar */
@@ -420,7 +463,12 @@ h1 {
   border-radius: 10px;
   cursor: pointer;
   transition: all 0.2s;
-  min-width: 140px;
+  flex: 1;
+  max-width: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
 }
 
 .control-btn:hover {
@@ -453,6 +501,17 @@ h1 {
 .control-btn.start:hover {
   box-shadow: 0 5px 20px rgba(255, 107, 107, 0.4);
   border-color: #ff6b6b;
+}
+
+.control-btn.start.pause {
+  background: transparent;
+  border-color: #ff6b6b;
+}
+
+.control-btn.start.pause:hover {
+  background: rgba(255, 107, 107, 0.1);
+  border-color: #ff6b6b;
+  box-shadow: 0 5px 20px rgba(255, 107, 107, 0.2);
 }
 
 .control-btn.skip {
@@ -501,9 +560,64 @@ h1 {
   font-size: 0.9rem;
 }
 
+.input-group-inner {
+  position: relative;
+  display: block;
+}
+
+.input-spinner-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+  color: #666;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s;
+  user-select: none;
+  z-index: 1;
+}
+
+.input-spinner-btn:first-child {
+  left: 6px;
+}
+
+.input-spinner-btn:last-child {
+  right: 6px;
+}
+
+.input-spinner-btn:hover {
+  background: rgba(255, 107, 107, 0.1);
+  color: #ff6b6b;
+  transform: translateY(-50%) scale(1.1);
+}
+
+.input-spinner-btn:active {
+  transform: translateY(-50%) scale(0.95);
+  background: rgba(255, 107, 107, 0.2);
+}
+
+.input-spinner-btn:disabled {
+  opacity: 0.2;
+  cursor: not-allowed;
+}
+
+.input-spinner-btn:disabled:hover {
+  transform: translateY(-50%);
+  background: transparent;
+  color: #666;
+}
+
 .input-group input {
   width: 100%;
-  padding: 0.75rem;
+  padding: 0.75rem 3rem;
   font-size: 1.1rem;
   background: #1a1a1a;
   border: 2px solid #444;
@@ -511,6 +625,18 @@ h1 {
   color: #fff;
   text-align: center;
   transition: all 0.3s;
+}
+
+/* Hide default number input spinners */
+.input-group input::-webkit-outer-spin-button,
+.input-group input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.input-group input[type=number] {
+  appearance: textfield;
+  -moz-appearance: textfield;
 }
 
 .input-group input:focus {
@@ -684,7 +810,7 @@ h1 {
   width: 100%;
   height: 0;
   opacity: 0;
-  overflow: hidden;
+  overflow: visible;
   transition: opacity 200ms ease, height 200ms ease;
 }
 
@@ -712,42 +838,62 @@ h1 {
   cursor: pointer;
 }
 
+/* Firefox-specific: active effect on slider */
+.volume-slider:active::-moz-range-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4), 0 0 0 3px rgba(255, 107, 107, 0.3);
+}
+
 .volume-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  background: #4a4a4a;
-  border-radius: 2px;
+  height: 6px;
+  background: linear-gradient(to right, #ff6b6b 0%, #ff6b6b var(--fill-pct, 50%), #4a4a4a var(--fill-pct, 50%), #4a4a4a 100%);
+  border-radius: 3px;
 }
 
 .volume-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: #e6e6e6;
-  border: 2px solid #1a1a1a;
-  margin-top: calc((4px - 16px) / 2);
+  background: linear-gradient(135deg, #ff6b6b, #ee5a6f);
+  border: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 0 0 2px rgba(255, 107, 107, 0.2);
+  margin-top: calc((6px - 20px) / 2);
   cursor: pointer;
+  transition: transform 120ms ease, box-shadow 200ms ease;
+}
+
+.volume-slider::-webkit-slider-thumb:active {
+  transform: scale(1.15);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4), 0 0 0 3px rgba(255, 107, 107, 0.3);
 }
 
 .volume-slider::-moz-range-track {
-  height: 4px;
+  height: 6px;
   background: #4a4a4a;
-  border-radius: 2px;
+  border-radius: 3px;
 }
 
 .volume-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: #e6e6e6;
-  border: 2px solid #1a1a1a;
+  background: linear-gradient(135deg, #ff6b6b, #ee5a6f);
+  border: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 0 0 2px rgba(255, 107, 107, 0.2);
   cursor: pointer;
+  transition: transform 120ms ease, box-shadow 200ms ease;
+}
+
+.volume-slider::-moz-range-thumb:active {
+  transform: scale(1.15);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4), 0 0 0 3px rgba(255, 107, 107, 0.3);
 }
 
 .volume-slider::-moz-range-progress {
-  height: 4px;
-  background: #7a7a7a;
-  border-radius: 2px;
+  height: 6px;
+  background: #ff6b6b;
+  border-radius: 3px;
 }
 
 /* Volume icon at bottom - always visible */
@@ -771,6 +917,8 @@ h1 {
 }
 
 .volume-icon {
-  font-size: 18px;
   line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }

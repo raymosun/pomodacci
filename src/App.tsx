@@ -3,6 +3,17 @@ import "./App.css";
 import AnimatedSwap from "./components/AnimatedSwap";
 import FlipSign from "./components/FlipSign";
 import {
+  Minus,
+  Plus,
+  Play,
+  Pause,
+  SkipForward,
+  RotateCcw,
+  Volume2,
+  Volume1,
+  VolumeX,
+} from "lucide-react";
+import {
   playFinishSound,
   playStartChime,
   playPauseChime,
@@ -506,10 +517,36 @@ function App() {
       // Going to pause
       playPauseChime();
       setIsRunning(false);
+      // Clear any pending animation timer to prevent jumps
+      if (animTimerRef.current !== null) {
+        clearTimeout(animTimerRef.current);
+        animTimerRef.current = null;
+      }
+      // Snap progress bar to current state without animation
+      const bar = progressRef.current;
+      if (bar) {
+        const sequence = fibSequence;
+        const index = Math.min(fibIndex, sequence.length - 1);
+        const fibValue = sequence[index];
+        const minutes =
+          sessionType === "work"
+            ? Math.min(fibValue, maxWorkMinutes)
+            : Math.min(fibValue, maxBreakMinutes);
+        const totalSeconds = minutes * 60;
+        const elapsed = Math.max(
+          0,
+          Math.min(totalSeconds, totalSeconds - timeLeft)
+        );
+        const pct = (elapsed / totalSeconds) * 100;
+        bar.style.transition = "none";
+        bar.style.width = `${pct}%`;
+      }
     } else {
       // Resuming
       playStartChime();
       setIsRunning(true);
+      // Reset timing reference so progress bar doesn't jump on resume
+      lastTickAtRef.current = null;
     }
   };
 
@@ -594,7 +631,7 @@ function App() {
             </div>
 
             <div
-              className={`time-display ${!isConfigured ? "placeholder" : ""}`}
+              className={`time-display ${!isConfigured ? "placeholder" : ""} ${isConfigured && !isRunning ? "paused" : ""} ${isConfigured ? sessionType : ""}`}
             >
               {isConfigured ? formatTime(timeLeft) : "00:00"}
             </div>
@@ -612,29 +649,46 @@ function App() {
           {/* Controls */}
           <div className="controls">
             <button
-              className="control-btn start"
+              className={`control-btn start ${isConfigured && isRunning ? 'pause' : ''}`}
               onClick={isConfigured ? togglePause : handleStart}
               disabled={
                 !isConfigured && (maxWorkMinutes <= 0 || maxBreakMinutes <= 0)
               }
             >
-              {!isConfigured && "▶ Start"}
-              {isConfigured && isRunning && "⏸ Pause"}
-              {isConfigured && !isRunning && "▶ Resume"}
+              {!isConfigured && (
+                <>
+                  <Play size={20} fill="currentColor" />
+                  <span>Start</span>
+                </>
+              )}
+              {isConfigured && isRunning && (
+                <>
+                  <Pause size={20} fill="currentColor" />
+                  <span>Pause</span>
+                </>
+              )}
+              {isConfigured && !isRunning && (
+                <>
+                  <Play size={20} fill="currentColor" />
+                  <span>Resume</span>
+                </>
+              )}
             </button>
             <button
               className="control-btn skip"
               onClick={handleSkip}
               disabled={!isConfigured}
             >
-              ⏭ Skip
+              <SkipForward size={20} fill="currentColor" />
+              <span>Skip</span>
             </button>
             <button
               className="control-btn reset"
               onClick={handleReset}
               disabled={!isConfigured}
             >
-              🔄 Reset
+              <RotateCcw size={20} strokeWidth={3} />
+              <span>Reset</span>
             </button>
           </div>
 
@@ -696,26 +750,70 @@ function App() {
             <div className="input-row">
               <div className="input-group">
                 <label>Final Work (min)</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="120"
-                  value={maxWorkMinutes}
-                  onChange={(e) => setMaxWorkMinutes(Number(e.target.value))}
-                  disabled={isConfigured}
-                />
+                <div className="input-group-inner">
+                  <button
+                    className="input-spinner-btn"
+                    onClick={() =>
+                      setMaxWorkMinutes(Math.max(1, maxWorkMinutes - 1))
+                    }
+                    disabled={isConfigured}
+                    aria-label="Decrease work minutes"
+                  >
+                    <Minus size={16} />
+                  </button>
+                  <input
+                    type="number"
+                    min="1"
+                    max="120"
+                    value={maxWorkMinutes}
+                    onChange={(e) => setMaxWorkMinutes(Number(e.target.value))}
+                    disabled={isConfigured}
+                  />
+                  <button
+                    className="input-spinner-btn"
+                    onClick={() =>
+                      setMaxWorkMinutes(Math.min(120, maxWorkMinutes + 1))
+                    }
+                    disabled={isConfigured}
+                    aria-label="Increase work minutes"
+                  >
+                    <Plus size={16} />
+                  </button>
+                </div>
               </div>
 
               <div className="input-group">
                 <label>Final Break (min)</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="60"
-                  value={maxBreakMinutes}
-                  onChange={(e) => setMaxBreakMinutes(Number(e.target.value))}
-                  disabled={isConfigured}
-                />
+                <div className="input-group-inner">
+                  <button
+                    className="input-spinner-btn"
+                    onClick={() =>
+                      setMaxBreakMinutes(Math.max(1, maxBreakMinutes - 1))
+                    }
+                    disabled={isConfigured}
+                    aria-label="Decrease break minutes"
+                  >
+                    <Minus size={16} />
+                  </button>
+                  <input
+                    type="number"
+                    min="1"
+                    max="60"
+                    value={maxBreakMinutes}
+                    onChange={(e) => setMaxBreakMinutes(Number(e.target.value))}
+                    disabled={isConfigured}
+                  />
+                  <button
+                    className="input-spinner-btn"
+                    onClick={() =>
+                      setMaxBreakMinutes(Math.min(60, maxBreakMinutes + 1))
+                    }
+                    disabled={isConfigured}
+                    aria-label="Increase break minutes"
+                  >
+                    <Plus size={16} />
+                  </button>
+                </div>
               </div>
 
               {/* Volume: hover-to-expand pill */}
@@ -729,10 +827,16 @@ function App() {
                         type="range"
                         min={0}
                         max={100}
-                        step={1}
+                        step={5}
                         value={volume}
+                        style={
+                          { "--fill-pct": `${volume}%` } as React.CSSProperties
+                        }
                         aria-label="Master volume"
-                        onChange={(e) => setVolume(Number(e.target.value))}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setVolume(Math.round(val / 5) * 5);
+                        }}
                       />
                     </div>
                   </div>
@@ -750,7 +854,13 @@ function App() {
                     }}
                   >
                     <div className="volume-icon">
-                      {volume === 0 ? "🔇" : volume < 50 ? "🔉" : "🔊"}
+                      {volume === 0 ? (
+                        <VolumeX size={18} />
+                      ) : volume < 50 ? (
+                        <Volume1 size={18} />
+                      ) : (
+                        <Volume2 size={18} />
+                      )}
                     </div>
                   </div>
                 </div>
